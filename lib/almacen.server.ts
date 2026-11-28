@@ -5,13 +5,25 @@
 // - En tu computadora, sin esas variables, guarda todo en .data/almacen.json.
 //
 // Variables que se aceptan (las crea la integración de Upstash en Vercel):
-//   KV_REST_API_URL + KV_REST_API_TOKEN   o   UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
+//   KV_REST_API_URL + KV_REST_API_TOKEN, UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN,
+//   o cualquier <PREFIJO>_REST_API_URL + <PREFIJO>_REST_API_TOKEN
 import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 
-const URL_REDIS = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN_REDIS = process.env.KV_REST_API_TOKEN ?? process.env.UPSTASH_REDIS_REST_TOKEN;
+// Si la integración se conectó con otro prefijo (p. ej. STORAGE_REST_API_URL),
+// se busca cualquier par <PREFIJO>_REST_API_URL / <PREFIJO>_REST_API_TOKEN.
+function credencialesRedis(): { url?: string; token?: string } {
+  const e = process.env;
+  if (e.KV_REST_API_URL && e.KV_REST_API_TOKEN) return { url: e.KV_REST_API_URL, token: e.KV_REST_API_TOKEN };
+  if (e.UPSTASH_REDIS_REST_URL && e.UPSTASH_REDIS_REST_TOKEN) return { url: e.UPSTASH_REDIS_REST_URL, token: e.UPSTASH_REDIS_REST_TOKEN };
+  for (const k of Object.keys(e)) {
+    const m = k.match(/^(.+)_REST_API_URL$/);
+    if (m && e[`${m[1]}_REST_API_TOKEN`]) return { url: e[k], token: e[`${m[1]}_REST_API_TOKEN`] };
+  }
+  return {};
+}
+const { url: URL_REDIS, token: TOKEN_REDIS } = credencialesRedis();
 export const usaRedis = Boolean(URL_REDIS && TOKEN_REDIS);
 
 async function redis<T>(...args: (string | number)[]): Promise<T> {
