@@ -1,79 +1,86 @@
 # Cooperacha 🎁
 
-Tarjetas de regalo de negocios locales que se mandan por WhatsApp, sobre Solana (devnet).
-Proyecto para el Dev3pack Global Hackathon, Build Station Puebla.
+Tarjetas de regalo de negocios locales que se mandan por WhatsApp, con regalo grupal, sobre Solana.
+Proyecto para el **Dev3pack Global Hackathon**, Build Station Puebla.
 
-## Paso 1 (este código)
-- El negocio tiene su propio token en Solana (1 token = 1 peso, 2 decimales).
-- En la caja (`/`) se emite una tarjeta: monto, para quién y mensaje.
-- La tarjeta es un **link** (`/t#...`) que se manda por WhatsApp. Quien lo abre ve su saldo real leído de Solana, sin instalar nada ni crear wallet.
+**El problema:** los negocios medianos casi nunca ofrecen tarjetas de regalo (las de plástico cuestan, se pierden y se falsifican, y las plataformas cobran comisiones altas). Y cuando un grupo se coopera para un regalo, alguien termina juntando el dinero a mano.
 
-### Cómo está protegido el link
-1. La llave de la tarjeta se genera **en el navegador**.
-2. Al servidor solo llega la llave **pública**. El negocio emite el saldo ahí y paga las comisiones.
-3. La llave secreta viaja en el fragmento `#` de la URL, que el navegador nunca manda al servidor.
+**La solución:** el negocio emite saldo como un token de Solana; el cliente lo recibe como un link de WhatsApp, sin instalar nada ni crear wallet, y lo gasta en partes en caja. Los amigos pueden juntar el regalo entre todos, y el negocio ve en tiempo real cuánto vendió y cuánto le falta entregar, todo verificable en la blockchain.
 
-Ojo: el link funciona como efectivo, quien lo tenga puede gastar el saldo. Más adelante se agrega "Guardar en mi cuenta" (login con correo).
+## Qué hace
+| Pantalla | Para quién | Qué hace |
+|---|---|---|
+| `/` Emitir | Caja | Emite una tarjeta (monto, para quién, mensaje) y la manda por WhatsApp. Historial de links emitidos en ese dispositivo. |
+| `/t#…` Tarjeta | Quien recibe | Saldo en vivo, mensaje (también en voz), quién la regaló, y pagar en caja escaneando el QR o con un código de 4 dígitos. |
+| `/cobrar` | Caja | Genera un cobro con QR + código y cambia sola a "Pagado". |
+| `/panel` | Negocio | Vendido, por canjear, canjeado y actividad; cada cifra enlaza a Solana. |
+| `/cooperacha` → `/c/<id>` | Grupo de amigos | Regalo grupal con meta y barra de progreso; al llegar a la meta se manda la tarjeta. |
+
+## Cómo funciona en Solana
+- **Un token SPL por negocio** (1 token = 1 peso, 2 decimales). Emitir una tarjeta es `mintTo`; canjear en caja es `burn`. El **supply** del token es exactamente lo que el negocio debe en tarjetas.
+- **La llave de cada tarjeta nace en el navegador** y viaja solo en el fragmento `#` del link, que el navegador nunca manda al servidor. Al servidor solo llega la llave pública. El link funciona como efectivo.
+- **Canje sin que el cliente tenga SOL:** el servidor arma la transacción de quema y la firma como quien paga la comisión; la tarjeta firma en el teléfono del cliente. El servidor rechaza cualquier transacción distinta de la que preparó.
+- **Cooperacha:** cada aporte se emite al instante a la tarjeta del regalo (una transacción por aporte, verificable). La llave del regalo vive solo en el teléfono de quien organiza; el link del grupo no la incluye.
+
+> Demo: en la cooperacha el pago de cada aporte es **simulado**. En producción, el aporte se emite solo al confirmarse el pago real (tarjeta, SPEI o Solana Pay en USDC). Lo mismo aplica a la emisión en caja, que hoy se protege con un PIN.
 
 ## Correrlo
 Necesitas Node 20 o superior.
 
 ```bash
 npm install
-npm run crear-negocio -- "Fonda Doña Lupe"   # crea llave + token en devnet y escribe .env.local
-npm run dev                                   # http://localhost:3000
+npm run crear-negocio -- "Fonda Doña Lupe" --red devnet   # o --red local
+npm run dev                                                 # http://localhost:3000
 ```
 
-`crear-negocio` imprime el **PIN de caja** que pide la pantalla para emitir tarjetas.
+`crear-negocio` crea la llave del negocio y su token, escribe `.env.local` e imprime el **PIN de caja**. Siempre reutiliza la misma llave; si cambias de red, crea un token nuevo en esa red. Después de correrlo, reinicia el servidor.
 
-Si el airdrop falla (devnet lo limita seguido), el script te da una dirección. Pídele SOL de prueba en https://faucet.solana.com y vuelve a correr el comando, que reutiliza la misma llave.
+### SOL para el negocio
+- **Devnet:** el airdrop por RPC está cerrado. Consigue SOL de devnet en https://faucet.solana.com (con GitHub) o pídeselo a los mentores, para la dirección que imprime el script. Con 0.05 SOL alcanza para decenas de tarjetas.
+- **Red local** (sin depender de devnet): instala el CLI de Solana, deja corriendo `solana-test-validator` en otra pestaña y usa `--red local`. Ahí el SOL es ilimitado. La red local borra historial viejo; el panel lo compensa registrando cada movimiento en `.data/`.
 
-Para probar el link desde tu celular, ambos deben estar en la misma red: abre `http://<IP-de-tu-compu>:3000`, o despliega en Vercel copiando las variables de `.env.local`.
-
-## Cooperacha (regalo grupal)
-1. Quien organiza entra a `/cooperacha`: para quién, su nombre, meta y mensaje. La llave de la tarjeta nace en su teléfono y se guarda ahí (no en la URL).
-2. Comparte el link del grupo (`/c/<id>`). Cada amigo aporta con nombre, monto y mensaje; cada aporte se emite al momento a la tarjeta y tiene su transacción en Solana.
-3. Al llegar a la meta, en el teléfono de quien organiza aparece "Mandar la tarjeta a …". Quien recibe ve el saldo y "De parte de Mari, Pepe y Sofi" con sus mensajes.
-
-Demo: el pago de cada aporte es simulado. En producción se confirma el pago real (tarjeta, SPEI o Solana Pay) antes de emitir. Las cooperachas se guardan en `.data/cooperachas.json`.
-
-## Canje en caja
-1. Caja → Cobrar: monto + PIN. Sale un QR y un código de 4 dígitos.
-2. El cliente escribe el código en su tarjeta o escanea el QR con la cámara (abre `/pagar` con las tarjetas que ya abrió en ese teléfono).
-3. El servidor arma una transacción que QUEMA el monto de la tarjeta; el negocio firma como quien paga la comisión y la tarjeta firma en el teléfono. El servidor rechaza cualquier transacción distinta a la que preparó.
-
-Abre la caja con la dirección "Network" (ej. `http://192.168.1.102:3000/cobrar`) para que el QR funcione en el celular. Los cobros pendientes viven en memoria: se pierden si reinicias el servidor (los saldos no).
-
-## Red local (si devnet no da SOL)
-El airdrop por RPC de devnet está cerrado. Para trabajar sin SOL de devnet:
-```bash
-solana-test-validator                       # en una pestaña aparte, déjalo corriendo
-RPC_URL=http://127.0.0.1:8899 npm run crear-negocio -- "Fonda Doña Lupe"
-npm run dev
-```
-Para pasar a devnet: fondea la llave del negocio, cambia `NEXT_PUBLIC_RPC_URL` en `.env.local` a `https://api.devnet.solana.com`, borra `NEXT_PUBLIC_MINT` y corre `npm run crear-negocio` otra vez.
+### Probar desde el celular
+- **Misma Wi-Fi:** abre la dirección "Network" que muestra la Terminal (ej. `http://192.168.1.102:3000`). Todo funciona salvo la cámara (los celulares solo la permiten en HTTPS); usa el código de 4 dígitos.
+- **Con HTTPS (para el demo):** expón tu Mac con un túnel de Cloudflare. Funciona desde cualquier red y habilita el botón "Escanear QR":
+  ```bash
+  # una sola vez: descargar cloudflared para Mac con Apple Silicon
+  curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz | tar xz
+  npm run demo     # compila y arranca en modo producción (pestaña 1)
+  npm run tunel    # imprime una URL https://….trycloudflare.com (pestaña 2)
+  ```
+  Abre la caja con esa URL `https://…` para que los links y QR la usen. La URL cambia cada vez que arrancas el túnel.
 
 ## Estructura
 ```
-app/page.tsx              Caja: emitir tarjeta y mandar por WhatsApp
-app/t/page.tsx            Vista de la tarjeta (saldo en vivo)
-app/api/tarjetas/route.ts Emite saldo (mintTo) a la llave pública de la tarjeta
-app/api/saldo/route.ts    Saldo de una tarjeta (lo consulta el servidor)
-app/cobrar/page.tsx       Caja: generar cobro (QR + código) y esperar el pago
-app/pagar/page.tsx        Al escanear el QR: elegir tarjeta guardada y pagar
-app/api/cobros/...        Crear/buscar cobro, preparar la quema, verificar y enviar
-app/panel/page.tsx        Panel del negocio (requiere PIN)
-lib/panel.server.ts       Resumen desde Solana + registro de movimientos (.data/)
-lib/pagar.ts              Cliente: firma de la tarjeta y tarjetas guardadas en el teléfono
-lib/enlace.ts             Codifica/decodifica la tarjeta en el link
-lib/config.ts             Config pública (RPC, mint, nombre)
-lib/negocio.server.ts     Llave del negocio (solo servidor)
-scripts/crear-negocio.ts  Crea el token del negocio en devnet
+app/page.tsx                 Caja: emitir, mandar por WhatsApp, copiar link e historial
+app/t/page.tsx               Tarjeta: saldo, voz, quién la regaló y pagar en caja
+app/t/Escaner.tsx            Escáner de QR con la cámara (jsQR)
+app/cobrar/page.tsx          Caja: cobro con QR + código
+app/pagar/page.tsx           Al escanear el QR con la cámara del teléfono
+app/panel/page.tsx           Panel del negocio (PIN)
+app/cooperacha/page.tsx      Crear regalo grupal
+app/c/[id]/page.tsx          Página del grupo: progreso, aportar, mandar la tarjeta
+app/api/tarjetas             Emitir saldo (mintTo)
+app/api/saldo                Saldo de una tarjeta
+app/api/cobros/...           Crear/buscar cobro, preparar la quema, verificar y enviar
+app/api/cooperachas/...      Crear, consultar y aportar
+app/api/panel                Resumen del negocio
+lib/enlace.ts                La tarjeta dentro del link (#)
+lib/pagar.ts                 Cliente: firma de la tarjeta y tarjetas guardadas
+lib/voz.ts                   Mensaje de voz con la voz del navegador
+lib/*.server.ts              Llave del negocio, cobros, cooperachas, panel (solo servidor)
+scripts/crear-negocio.ts     Llave + token del negocio en devnet o red local
 ```
 
-## Lo que sigue
-- [x] Canje en caja con QR o código de 4 dígitos, uso en partes; el saldo canjeado se quema.
-- [x] Panel del negocio (`/panel`): vendido, por canjear (supply del token), canjeado y actividad, verificable en Solana.
-- [x] Cooperacha (`/cooperacha`): regalo grupal con barra de progreso; cada aporte se emite a la tarjeta en Solana. Pago simulado en la demo.
-- [ ] Mensaje de voz con IA.
-- [ ] Red de negocios aliados.
+Los cobros pendientes viven en memoria; las cooperachas y el registro de movimientos, en `.data/` (excluido de git). Para producción irían a una base de datos.
+
+## Siguientes pasos
+- [x] Emitir y mandar tarjetas por WhatsApp
+- [x] Canje en caja con QR o código, uso en partes
+- [x] Panel del negocio verificable en Solana
+- [x] Cooperacha (regalo grupal)
+- [x] Mensaje de voz (voz del navegador)
+- [ ] Pago real de aportes y tarjetas (Solana Pay en USDC / pasarela)
+- [ ] "Guardar en mi cuenta" con login por correo
+- [ ] Red de negocios aliados que aceptan la misma tarjeta
+- [ ] Voz natural con ElevenLabs

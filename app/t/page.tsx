@@ -1,15 +1,17 @@
 "use client";
 
-// Lo que ve quien recibe el link: la tarjeta, el mensaje, el saldo y el
-// botón para pagar en caja con el código de 4 dígitos.
+// Lo que ve quien recibe el link: la tarjeta, el mensaje (también en voz),
+// el saldo y cómo pagar en caja: escaneando el QR o con el código de 4 dígitos.
 
 import { useCallback, useEffect, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { leerEnlace, type DatosTarjeta } from "@/lib/enlace";
 import { MINT, NEGOCIO_NOMBRE, explorerUrl, formatoPesos } from "@/lib/config";
-import { buscarCobro, consultarSaldo, guardarTarjeta, pagarCobro, type CobroPublico } from "@/lib/pagar";
+import { buscarCobro, consultarSaldo, guardarTarjeta, obtenerCobro, pagarCobro, type CobroPublico } from "@/lib/pagar";
 import { listaNombres, obtenerCooperacha, type CooperachaPublica } from "@/lib/cooperacha-cliente";
+import { callar, hablar, sinEmojis, vozDisponible } from "@/lib/voz";
+import Escaner, { camaraDisponible } from "./Escaner";
 
 export default function Tarjeta() {
   const [datos, setDatos] = useState<DatosTarjeta | null | undefined>(undefined);
@@ -22,6 +24,32 @@ export default function Tarjeta() {
   const [pagando, setPagando] = useState(false);
   const [errorPago, setErrorPago] = useState("");
   const [pagado, setPagado] = useState<CobroPublico | null>(null);
+  const [escaneando, setEscaneando] = useState(false);
+  const [hayCamara, setHayCamara] = useState(false);
+  const [hayVoz, setHayVoz] = useState(false);
+  const [hablando, setHablando] = useState(false);
+
+  useEffect(() => {
+    setHayCamara(camaraDisponible());
+    setHayVoz(vozDisponible());
+    return () => callar();
+  }, []);
+
+  // El QR de la caja trae una URL como …/pagar?c=<id del cobro>.
+  const alLeerQR = useCallback(async (texto: string) => {
+    setEscaneando(false);
+    setErrorPago("");
+    setPagado(null);
+    try {
+      const id = new URL(texto).searchParams.get("c");
+      if (!id) throw new Error();
+      const c = await obtenerCobro(id);
+      if (c.estado !== "pendiente") throw new Error(c.estado === "pagado" ? "Ese cobro ya fue pagado" : "Ese cobro ya no está disponible");
+      setCobro(c);
+    } catch (e) {
+      setErrorPago(e instanceof Error && e.message ? e.message : "Ese QR no es un cobro de esta caja");
+    }
+  }, []);
 
   const refrescar = useCallback(async (d: DatosTarjeta) => {
     try {
@@ -76,6 +104,19 @@ export default function Tarjeta() {
 
   const cuenta = getAssociatedTokenAddressSync(new PublicKey(MINT), datos.llave.publicKey);
 
+  function escuchar() {
+    if (hablando) { callar(); setHablando(false); return; }
+    const partes = [
+      `¡Hola${datos!.para ? " " + datos!.para : ""}! Tienes una tarjeta de regalo en ${NEGOCIO_NOMBRE}` +
+        (saldo !== null ? ` por ${Math.round(saldo)} pesos.` : "."),
+    ];
+    if (coop && coop.aportes.length > 0) partes.push(`Es de parte de ${listaNombres(coop.aportes.map((a) => a.nombre))}.`);
+    if (datos!.mensaje) partes.push(`El mensaje dice: ${datos!.mensaje}`);
+    coop?.aportes.filter((a) => a.mensaje).forEach((a) => partes.push(`${a.nombre} dice: ${a.mensaje}`));
+    setHablando(true);
+    hablar(sinEmojis(partes.join(" ")), () => setHablando(false));
+  }
+
   return (
     <>
       <div className="tarjeta">
@@ -89,6 +130,12 @@ export default function Tarjeta() {
           <div className="saldo">{saldo === null ? "…" : formatoPesos(saldo)}</div>
         </div>
       </div>
+
+      {hayVoz && (
+        <button type="button" className="boton claro" style={{ width: "100%", marginTop: 12 }} onClick={escuchar}>
+          {hablando ? "⏹ Detener" : "🔊 Escuchar mi mensaje"}
+        </button>
+      )}
 
       {coop && coop.aportes.length > 0 && (
         <div className="caja" style={{ marginTop: 20 }}>
@@ -114,10 +161,15 @@ export default function Tarjeta() {
           </p>
         )}
 
-        {!cobro && (
+        {!cobro && hayCamara && !escaneando && (
+          <button type="button" onClick={() => { setErrorPago(""); setEscaneando(true); }}>📷 Escanear QR de la caja</button>
+        )}
+        {escaneando && <Escaner onLeido={alLeerQR} onCerrar={() => setEscaneando(false)} />}
+
+        {!cobro && !escaneando && (
           <form onSubmit={buscar} className="sin-marco">
             <label>
-              Código que te da la caja
+              {hayCamara ? "O escribe el código de la caja" : "Código que te da la caja"}
               <input inputMode="numeric" pattern="\d{4}" maxLength={4} value={codigo}
                 onChange={(e) => setCodigo(e.target.value.replace(/\D/g, ""))} placeholder="1234" required />
             </label>
@@ -140,7 +192,9 @@ export default function Tarjeta() {
           </>
         )}
         {errorPago && <p className="error">{errorPago}</p>}
-        <p className="chico">También puedes escanear el QR de la caja con la cámara de este teléfono.</p>
+        {!hayCamara && (
+          <p className="chico">También puedes escanear el QR de la caja con la cámara de este teléfono.</p>
+        )}
       </div>
 
       <p className="chico" style={{ marginTop: 16 }}>

@@ -1,14 +1,51 @@
 "use client";
 
 // Pantalla de caja: el negocio emite una tarjeta y la manda por WhatsApp.
+// Guarda un historial de las tarjetas emitidas EN ESTE dispositivo para que
+// ningún link se pierda (el servidor nunca conoce el secreto de la tarjeta).
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Keypair } from "@solana/web3.js";
 import { crearEnlace } from "@/lib/enlace";
+import { copiarTexto } from "@/lib/copiar";
 import NavCaja from "./NavCaja";
 import { NEGOCIO_NOMBRE, explorerUrl, formatoPesos } from "@/lib/config";
 
-type Resultado = { enlace: string; firma: string; monto: number; para: string };
+type Emitida = { enlace: string; firma: string; monto: number; para: string; fecha: number };
+
+const CLAVE_HISTORIAL = "cooperacha_emitidas";
+
+function leerHistorial(): Emitida[] {
+  try {
+    return JSON.parse(localStorage.getItem(CLAVE_HISTORIAL) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+function guardarEnHistorial(e: Emitida): Emitida[] {
+  const lista = [e, ...leerHistorial()].slice(0, 30);
+  try {
+    localStorage.setItem(CLAVE_HISTORIAL, JSON.stringify(lista));
+  } catch {}
+  return lista;
+}
+
+const textoWhatsApp = (e: Emitida) =>
+  `🎁 ${e.para ? e.para + ", te" : "Te"} regalaron ${formatoPesos(e.monto)} en ${NEGOCIO_NOMBRE}. Ábrelo aquí: ${e.enlace}`;
+
+function BotonCopiar({ texto, className = "boton claro" }: { texto: string; className?: string }) {
+  const [estado, setEstado] = useState<"" | "ok" | "error">("");
+  return (
+    <button type="button" className={className}
+      onClick={async () => {
+        setEstado((await copiarTexto(texto)) ? "ok" : "error");
+        setTimeout(() => setEstado(""), 2000);
+      }}>
+      {estado === "ok" ? "¡Copiado!" : estado === "error" ? "No se pudo copiar" : "Copiar link"}
+    </button>
+  );
+}
 
 export default function Caja() {
   const [pin, setPin] = useState("");
@@ -17,7 +54,10 @@ export default function Caja() {
   const [mensaje, setMensaje] = useState("");
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState("");
-  const [res, setRes] = useState<Resultado | null>(null);
+  const [res, setRes] = useState<Emitida | null>(null);
+  const [historial, setHistorial] = useState<Emitida[]>([]);
+
+  useEffect(() => setHistorial(leerHistorial()), []);
 
   async function emitir(e: React.FormEvent) {
     e.preventDefault();
@@ -37,19 +77,17 @@ export default function Caja() {
       const datos = await r.json();
       if (!r.ok) throw new Error(datos.error ?? "Error desconocido");
 
-      // 3. El secreto viaja solo dentro del link (#...).
+      // 3. El secreto viaja solo dentro del link (#...) y en el historial de este dispositivo.
       const enlace = crearEnlace(window.location.origin, { llave, para, mensaje });
-      setRes({ enlace, firma: datos.firma, monto: Number(monto), para });
+      const emitida: Emitida = { enlace, firma: datos.firma, monto: Number(monto), para, fecha: Date.now() };
+      setRes(emitida);
+      setHistorial(guardarEnHistorial(emitida));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setCargando(false);
     }
   }
-
-  const textoWhatsApp = res
-    ? `🎁 ${res.para ? res.para + ", te" : "Te"} regalaron ${formatoPesos(res.monto)} en ${NEGOCIO_NOMBRE}. Ábrelo aquí: ${res.enlace}`
-    : "";
 
   return (
     <>
@@ -88,15 +126,17 @@ export default function Caja() {
       {res && (
         <div className="caja">
           <p><b>¡Tarjeta creada!</b> {formatoPesos(res.monto)}{res.para && ` para ${res.para}`}.</p>
+          <a className="boton verde" target="_blank" rel="noreferrer"
+            href={`https://wa.me/?text=${encodeURIComponent(textoWhatsApp(res))}`}>
+            Mandar por WhatsApp
+          </a>
           <div className="fila">
-            <a className="boton verde" target="_blank" rel="noreferrer"
-              href={`https://wa.me/?text=${encodeURIComponent(textoWhatsApp)}`}>
-              Mandar por WhatsApp
-            </a>
+            <BotonCopiar texto={res.enlace} />
             <a className="boton claro" href={res.enlace} target="_blank" rel="noreferrer">Abrir tarjeta</a>
           </div>
           <p className="chico">
-            Ojo: el link funciona como efectivo, quien lo tenga puede gastar el saldo.
+            Ojo: el link funciona como efectivo, quien lo tenga puede gastar el saldo. Queda guardado
+            abajo, en el historial de este dispositivo.
           </p>
           <p className="chico">
             Transacción: <a href={explorerUrl("tx", res.firma)} target="_blank" rel="noreferrer">ver en Solana Explorer</a>
@@ -104,6 +144,28 @@ export default function Caja() {
           <button className="boton claro" onClick={() => { setRes(null); setPara(""); setMensaje(""); }}>
             Emitir otra
           </button>
+        </div>
+      )}
+
+      {historial.length > 0 && (
+        <div className="caja" style={{ marginTop: 16, gap: 0 }}>
+          <b style={{ marginBottom: 4 }}>Emitidas en este dispositivo</b>
+          <p className="chico" style={{ margin: "0 0 8px" }}>Por si alguien no recibió su link.</p>
+          {historial.map((e) => (
+            <div key={e.firma} className="mov">
+              <span>
+                {e.para ? `Para ${e.para}` : "Sin nombre"} · <b>{formatoPesos(e.monto)}</b>
+                <span className="chico" style={{ display: "block" }}>
+                  {new Date(e.fecha).toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                </span>
+              </span>
+              <span className="acciones">
+                <a className="chip" target="_blank" rel="noreferrer"
+                  href={`https://wa.me/?text=${encodeURIComponent(textoWhatsApp(e))}`}>WhatsApp</a>
+                <BotonCopiar texto={e.enlace} className="chip" />
+              </span>
+            </div>
+          ))}
         </div>
       )}
     </>
