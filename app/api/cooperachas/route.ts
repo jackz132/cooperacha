@@ -27,6 +27,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Llave de tarjeta inválida" }, { status: 400 });
   }
 
-  const c = crearCooperacha({ para, organizador, mensaje, meta, tarjeta });
+  const c = await crearCooperacha({ para, organizador, mensaje, meta, tarjeta });
   return NextResponse.json({ cooperacha: cooperachaPublica(c) });
 }

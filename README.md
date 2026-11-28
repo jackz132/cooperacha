@@ -50,6 +50,14 @@ npm run dev                                                 # http://localhost:3
   ```
   Abre la caja con esa URL `https://…` para que los links y QR la usen. La URL cambia cada vez que arrancas el túnel.
 
+## Publicar en Vercel
+1. En https://vercel.com, **Add New → Project** e importa este repo.
+2. En **Environment Variables** pega las de tu `.env.local`: `NEGOCIO_SECRET`, `NEXT_PUBLIC_MINT`, `NEXT_PUBLIC_NEGOCIO_NOMBRE`, `NEXT_PUBLIC_RPC_URL` (`https://api.devnet.solana.com`) y `ADMIN_PIN`.
+3. Deploy. Luego, en el proyecto: **Storage → Upstash (Redis) → Create** y conéctalo al proyecto. Eso agrega `KV_REST_API_URL` y `KV_REST_API_TOKEN`.
+4. **Deployments → Redeploy** para que tome Redis.
+
+Sin las variables de Redis la app guarda cobros, cooperachas y el registro del panel en `.data/almacen.json` (sirve en tu computadora, no en Vercel).
+
 ## Estructura
 ```
 app/page.tsx                 Caja: emitir, mandar por WhatsApp, copiar link e historial
@@ -68,11 +76,12 @@ app/api/panel                Resumen del negocio
 lib/enlace.ts                La tarjeta dentro del link (#)
 lib/pagar.ts                 Cliente: firma de la tarjeta y tarjetas guardadas
 lib/voz.ts                   Mensaje de voz con la voz del navegador
+lib/almacen.server.ts        Redis (Upstash REST) o archivo local
 lib/*.server.ts              Llave del negocio, cobros, cooperachas, panel (solo servidor)
 scripts/crear-negocio.ts     Llave + token del negocio en devnet o red local
 ```
 
-Los cobros pendientes viven en memoria; las cooperachas y el registro de movimientos, en `.data/` (excluido de git). Para producción irían a una base de datos.
+Cobros, cooperachas y el registro de movimientos se guardan en Upstash Redis cuando están sus variables (Vercel), o en `.data/almacen.json` en local (excluido de git).
 
 ## Siguientes pasos
 - [x] Emitir y mandar tarjetas por WhatsApp

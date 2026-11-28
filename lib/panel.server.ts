@@ -3,48 +3,31 @@
 //   vendido   = suma de emisiones (mintTo); canjeado = suma de quemas en caja (burn)
 //
 // Los movimientos se leen del historial de Solana y además se registran en el
-// momento en que ocurren (registrarMovimiento). Así el panel sigue cuadrando
-// aunque la red local de pruebas borre historial viejo. Se guardan en
-// .data/movimientos.json (cada uno con su firma, verificable en el Explorer).
+// momento en que ocurren (registrarMovimiento), en Redis o en el archivo local.
+// Así el panel cuadra aunque una red local de pruebas borre historial viejo.
 import "server-only";
-import fs from "node:fs";
-import path from "node:path";
 import { type ParsedInstruction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { conexion, mintNegocio } from "./negocio.server";
+import { kvHgetall, kvHset } from "./almacen.server";
 import { DECIMALES } from "./config";
 
 type Tipo = "venta" | "canje";
 type Mov = { tipo: Tipo; monto: number; cuenta: string };
-type Registro = { movs: Mov[]; fecha: number | null; mint: string };
+type Registro = { movs: Mov[]; fecha: number | null };
 export type Movimiento = Mov & { firma: string; fecha: number | null };
 
-const ARCHIVO = path.join(process.cwd(), ".data", "movimientos.json");
-
-const g = globalThis as unknown as { __movimientos_v2?: Map<string, Registro> };
-const cache: Map<string, Registro> = (g.__movimientos_v2 ??= cargar());
-
-function cargar(): Map<string, Registro> {
-  try {
-    return new Map(Object.entries(JSON.parse(fs.readFileSync(ARCHIVO, "utf8"))));
-  } catch {
-    return new Map();
-  }
-}
-
-function guardar() {
-  try {
-    fs.mkdirSync(path.dirname(ARCHIVO), { recursive: true });
-    fs.writeFileSync(ARCHIVO, JSON.stringify(Object.fromEntries(cache)));
-  } catch (e) {
-    console.error("No se pudo guardar el historial local:", e);
-  }
-}
+const claveMovs = () => `movs:${mintNegocio().toBase58()}`;
 
 // Llamar justo después de confirmar una emisión o un canje.
-export function registrarMovimiento(firma: string, tipo: Tipo, monto: number, cuenta: string) {
-  cache.set(firma, { movs: [{ tipo, monto, cuenta }], fecha: Math.floor(Date.now() / 1000), mint: mintNegocio().toBase58() });
-  guardar();
+export async function registrarMovimiento(firma: string, tipo: Tipo, monto: number, cuenta: string) {
+  try {
+    const r: Registro = { movs: [{ tipo, monto, cuenta }], fecha: Math.floor(Date.now() / 1000) };
+    await kvHset(claveMovs(), firma, JSON.stringify(r));
+  } catch (e) {
+    // El movimiento ya está en Solana; si falla el registro, el panel lo leerá de ahí.
+    console.error("No se pudo registrar el movimiento:", e);
+  }
 }
 
 function leerMovimientos(instrucciones: ParsedInstruction[], mint: string): Mov[] {
@@ -64,26 +47,33 @@ export async function resumenNegocio() {
   const conn = conexion();
   const mint = mintNegocio();
   const mintStr = mint.toBase58();
+  const clave = claveMovs();
+
+  const registros = new Map<string, Registro>(
+    Object.entries(await kvHgetall(clave)).map(([f, v]) => [f, JSON.parse(v) as Registro])
+  );
 
   // 1) Completar con lo que haya en el historial de Solana.
   const firmas = (await conn.getSignaturesForAddress(mint, { limit: 1000 }, "confirmed")).filter((s) => !s.err);
-  const faltan = firmas.map((s) => s.signature).filter((f) => !cache.has(f));
-  let nuevos = false;
+  const faltan = firmas.map((s) => s.signature).filter((f) => !registros.has(f));
   for (let i = 0; i < faltan.length; i += 20) {
     const lote = faltan.slice(i, i + 20);
     const txs = await conn.getParsedTransactions(lote, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-    txs.forEach((tx, j) => {
-      if (!tx) return;
-      const movs = leerMovimientos(tx.transaction.message.instructions as ParsedInstruction[], mintStr);
-      cache.set(lote[j], { movs, fecha: tx.blockTime ?? null, mint: mintStr });
-      nuevos = true;
-    });
+    await Promise.all(
+      txs.map(async (tx, j) => {
+        if (!tx) return;
+        const r: Registro = {
+          movs: leerMovimientos(tx.transaction.message.instructions as ParsedInstruction[], mintStr),
+          fecha: tx.blockTime ?? null,
+        };
+        registros.set(lote[j], r);
+        await kvHset(clave, lote[j], JSON.stringify(r)).catch(() => {});
+      })
+    );
   }
-  if (nuevos) guardar();
 
-  // 2) Todos los movimientos conocidos de ESTE token, del más reciente al más antiguo.
-  const movimientos: Movimiento[] = [...cache.entries()]
-    .filter(([, r]) => r.mint === mintStr)
+  // 2) Todos los movimientos conocidos, del más reciente al más antiguo.
+  const movimientos: Movimiento[] = [...registros.entries()]
     .flatMap(([firma, r]) => r.movs.map((m) => ({ ...m, firma, fecha: r.fecha })))
     .sort((a, b) => (b.fecha ?? 0) - (a.fecha ?? 0));
 

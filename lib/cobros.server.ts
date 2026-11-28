@@ -1,8 +1,9 @@
-// Solo servidor: cobros en caja, guardados en memoria.
-// Para el hackathon basta; si reinicias `npm run dev` se pierden los cobros
-// pendientes (las tarjetas y saldos NO, esos viven en Solana).
+// Solo servidor: cobros en caja (Redis en Vercel, archivo local en tu compu).
+// Un cobro vive 10 minutos; su código de 4 dígitos solo se reserva mientras
+// está pendiente.
 import "server-only";
 import { randomInt, randomUUID } from "node:crypto";
+import { kvGet, kvSet } from "./almacen.server";
 
 export type EstadoCobro = "pendiente" | "procesando" | "pagado" | "expirado";
 
@@ -19,40 +20,41 @@ export type Cobro = {
   firma?: string;
 };
 
-const EXPIRA_MS = 10 * 60 * 1000;
-
-// globalThis sobrevive a la recarga en caliente de `next dev`.
-const g = globalThis as unknown as { __cobros?: Map<string, Cobro> };
-const cobros: Map<string, Cobro> = (g.__cobros ??= new Map());
+const EXPIRA_S = 10 * 60;
+const GUARDAR_S = 24 * 60 * 60; // el registro del cobro se conserva un día
 
 function vigente(c: Cobro): Cobro {
-  if (c.estado === "pendiente" && Date.now() - c.creado > EXPIRA_MS) c.estado = "expirado";
+  if (c.estado === "pendiente" && Date.now() - c.creado > EXPIRA_S * 1000) c.estado = "expirado";
   return c;
 }
 
-export function crearCobro(monto: number): Cobro {
-  const ocupados = new Set(
-    [...cobros.values()]
-      .map(vigente)
-      .filter((c) => c.estado === "pendiente" || c.estado === "procesando")
-      .map((c) => c.codigo)
-  );
-  let codigo: string;
-  do codigo = String(randomInt(1000, 10000));
-  while (ocupados.has(codigo));
-
-  const c: Cobro = { id: randomUUID(), codigo, monto, estado: "pendiente", creado: Date.now() };
-  cobros.set(c.id, c);
-  return c;
+export async function guardarCobro(c: Cobro) {
+  await kvSet(`cobro:${c.id}`, JSON.stringify(c), { ex: GUARDAR_S });
 }
 
-export function obtenerCobro(id: string): Cobro | undefined {
-  const c = cobros.get(id);
-  return c ? vigente(c) : undefined;
+export async function crearCobro(monto: number): Promise<Cobro> {
+  const id = randomUUID();
+  for (let i = 0; i < 30; i++) {
+    const codigo = String(randomInt(1000, 10000));
+    if (await kvSet(`codigo:${codigo}`, id, { ex: EXPIRA_S, nx: true })) {
+      const c: Cobro = { id, codigo, monto, estado: "pendiente", creado: Date.now() };
+      await guardarCobro(c);
+      return c;
+    }
+  }
+  throw new Error("No hay códigos libres, intenta de nuevo");
 }
 
-export function buscarPorCodigo(codigo: string): Cobro | undefined {
-  return [...cobros.values()].map(vigente).find((c) => c.codigo === codigo && c.estado === "pendiente");
+export async function obtenerCobro(id: string): Promise<Cobro | undefined> {
+  const t = await kvGet(`cobro:${id}`);
+  return t ? vigente(JSON.parse(t)) : undefined;
+}
+
+export async function buscarPorCodigo(codigo: string): Promise<Cobro | undefined> {
+  const id = await kvGet(`codigo:${codigo}`);
+  if (!id) return undefined;
+  const c = await obtenerCobro(id);
+  return c?.estado === "pendiente" ? c : undefined;
 }
 
 // Lo que se puede mostrar a cualquiera.

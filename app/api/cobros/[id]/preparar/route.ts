@@ -9,14 +9,14 @@ import { NextResponse } from "next/server";
 import { PublicKey, Transaction } from "@solana/web3.js";
 import { createBurnCheckedInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { conexion, llaveNegocio, mintNegocio } from "@/lib/negocio.server";
-import { mensajeEstado, obtenerCobro } from "@/lib/cobros.server";
+import { guardarCobro, mensajeEstado, obtenerCobro } from "@/lib/cobros.server";
 import { DECIMALES, formatoPesos } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const c = obtenerCobro(id);
+  const c = await obtenerCobro(id);
   if (!c) return NextResponse.json({ error: "Cobro no encontrado" }, { status: 404 });
   if (c.estado !== "pendiente") return NextResponse.json({ error: mensajeEstado(c) }, { status: 409 });
 
@@ -58,6 +58,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     c.mensajePreparado = tx.serializeMessage().toString("base64");
     c.ultimoBloqueValido = lastValidBlockHeight;
     c.tarjeta = dueno.toBase58();
+    await guardarCobro(c);
 
     return NextResponse.json({ tx: tx.serialize({ requireAllSignatures: false }).toString("base64") });
   } catch (e) {

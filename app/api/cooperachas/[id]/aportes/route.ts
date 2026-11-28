@@ -30,7 +30,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   return enCola(id, async () => {
-    const c = obtenerCooperacha(id);
+    // (si otra persona está aportando al mismo tiempo, espera su turno)
+    const c = await obtenerCooperacha(id);
     if (!c) return NextResponse.json({ error: "No encontramos esta cooperacha" }, { status: 404 });
 
     const restante = falta(c);
@@ -41,11 +42,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     try {
       const { firma } = await emitirSaldo(new PublicKey(c.tarjeta), monto);
-      agregarAporte(id, { nombre, monto, mensaje, firma, fecha: Date.now() });
+      await agregarAporte(c, { nombre, monto, mensaje, firma, fecha: Date.now() });
       return NextResponse.json({ cooperacha: cooperachaPublica(c), firma });
     } catch (e) {
       console.error(e);
       return NextResponse.json({ error: `No se pudo registrar el aporte: ${e instanceof Error ? e.message : e}` }, { status: 500 });
     }
-  });
+  }).catch((e) => NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 503 }));
 }

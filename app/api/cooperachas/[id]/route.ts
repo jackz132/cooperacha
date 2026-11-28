@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const c = obtenerCooperacha(id);
+  const c = await obtenerCooperacha(id);
   if (!c) return NextResponse.json({ error: "No encontramos esta cooperacha" }, { status: 404 });
   return NextResponse.json({ cooperacha: cooperachaPublica(c) });
 }
