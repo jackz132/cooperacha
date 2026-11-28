@@ -12,7 +12,7 @@ type Resumen = {
   canjeado: number;
   pendiente: number;
   tarjetasEmitidas: number;
-  tarjetasConSaldo: number;
+  tarjetasConSaldo: number | null;
   canjes: number;
   historialIncompleto: boolean;
   movimientos: { firma: string; fecha: number | null; tipo: "venta" | "canje"; monto: number }[];
@@ -94,7 +94,7 @@ export default function Panel() {
             <div className="tile destacado">
               <div className="tile-etiqueta">Por canjear</div>
               <div className="tile-valor">{formatoPesos(datos.pendiente)}</div>
-              <div className="chico">{datos.tarjetasConSaldo} tarjetas con saldo</div>
+              {datos.tarjetasConSaldo !== null && <div className="chico">{datos.tarjetasConSaldo} tarjetas con saldo</div>}
             </div>
             <div className="tile">
               <div className="tile-etiqueta">Canjeado</div>
@@ -105,9 +105,9 @@ export default function Panel() {
 
           {datos.historialIncompleto && (
             <p className="chico" style={{ marginTop: 12 }}>
-              ⚠️ Faltan movimientos antiguos (la red local de pruebas borra historial viejo), así que
-              &quot;Vendido&quot; y &quot;Canjeado&quot; pueden quedarse cortos. &quot;Por canjear&quot; siempre es exacto.
-              Desde ahora cada venta y canje queda registrado.
+              ⏳ Todavía se está leyendo el historial desde Solana, así que &quot;Vendido&quot; y
+              &quot;Canjeado&quot; pueden quedarse cortos; se completa solo en las siguientes actualizaciones.
+              &quot;Por canjear&quot; siempre es exacto.
             </p>
           )}
 

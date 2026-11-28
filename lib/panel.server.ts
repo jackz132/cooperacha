@@ -17,6 +17,8 @@ type Mov = { tipo: Tipo; monto: number; cuenta: string };
 type Registro = { movs: Mov[]; fecha: number | null };
 export type Movimiento = Mov & { firma: string; fecha: number | null };
 
+const MAX_POR_VISTA = 12;
+
 const claveMovs = () => `movs:${mintNegocio().toBase58()}`;
 
 // Llamar justo después de confirmar una emisión o un canje.
@@ -53,23 +55,32 @@ export async function resumenNegocio() {
     Object.entries(await kvHgetall(clave)).map(([f, v]) => [f, JSON.parse(v) as Registro])
   );
 
-  // 1) Completar con lo que haya en el historial de Solana.
-  const firmas = (await conn.getSignaturesForAddress(mint, { limit: 1000 }, "confirmed")).filter((s) => !s.err);
-  const faltan = firmas.map((s) => s.signature).filter((f) => !registros.has(f));
-  for (let i = 0; i < faltan.length; i += 20) {
-    const lote = faltan.slice(i, i + 20);
-    const txs = await conn.getParsedTransactions(lote, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-    await Promise.all(
-      txs.map(async (tx, j) => {
-        if (!tx) return;
+  // 1) Completar con lo que haya en el historial de Solana. El RPC público de
+  // devnet limita las consultas, así que se piden de una en una, como máximo
+  // MAX_POR_VISTA por carga del panel; lo leído se guarda y la siguiente carga
+  // sigue donde se quedó. Un error de Solana aquí nunca rompe el panel.
+  let historialPendiente = false;
+  try {
+    const firmas = (await conn.getSignaturesForAddress(mint, { limit: 1000 }, "confirmed")).filter((s) => !s.err);
+    const faltan = firmas.filter((s) => !registros.has(s.signature));
+    for (const [i, s] of faltan.entries()) {
+      if (i >= MAX_POR_VISTA) { historialPendiente = true; break; }
+      try {
+        const tx = await conn.getParsedTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+        if (!tx) continue;
         const r: Registro = {
           movs: leerMovimientos(tx.transaction.message.instructions as ParsedInstruction[], mintStr),
-          fecha: tx.blockTime ?? null,
+          fecha: tx.blockTime ?? s.blockTime ?? null,
         };
-        registros.set(lote[j], r);
-        await kvHset(clave, lote[j], JSON.stringify(r)).catch(() => {});
-      })
-    );
+        registros.set(s.signature, r);
+        await kvHset(clave, s.signature, JSON.stringify(r)).catch(() => {});
+      } catch {
+        historialPendiente = true; // límite del RPC: se completa en la próxima carga
+        break;
+      }
+    }
+  } catch {
+    historialPendiente = true;
   }
 
   // 2) Todos los movimientos conocidos, del más reciente al más antiguo.
@@ -80,18 +91,23 @@ export async function resumenNegocio() {
   const suma = (t: Tipo) => movimientos.filter((m) => m.tipo === t).reduce((a, m) => a + m.monto, 0);
   const pendiente = (await conn.getTokenSupply(mint)).value.uiAmount ?? 0;
 
-  const cuentas = await conn.getParsedProgramAccounts(TOKEN_PROGRAM_ID, {
-    filters: [{ dataSize: 165 }, { memcmp: { offset: 0, bytes: mintStr } }],
-  });
-  const conSaldo = cuentas.filter((c) => {
-    const d = c.account.data;
-    return "parsed" in d && Number(d.parsed.info.tokenAmount.amount) > 0;
-  }).length;
+  let conSaldo: number | null = null;
+  try {
+    const cuentas = await conn.getParsedProgramAccounts(TOKEN_PROGRAM_ID, {
+      filters: [{ dataSize: 165 }, { memcmp: { offset: 0, bytes: mintStr } }],
+    });
+    conSaldo = cuentas.filter((c) => {
+      const d = c.account.data;
+      return "parsed" in d && Number(d.parsed.info.tokenAmount.amount) > 0;
+    }).length;
+  } catch {
+    /* el RPC público puede negarse; el resto del panel sigue */
+  }
 
   const vendido = suma("venta");
   const canjeado = suma("canje");
   // Si falta historial viejo, lo vendido registrado no alcanza a explicar el saldo pendiente.
-  const historialIncompleto = Math.abs(vendido - canjeado - pendiente) > 0.005;
+  const historialIncompleto = historialPendiente || Math.abs(vendido - canjeado - pendiente) > 0.005;
 
   return {
     mint: mintStr,
